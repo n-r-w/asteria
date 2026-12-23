@@ -37,7 +37,7 @@ const (
 	compileFlagsFileName             = "compile_flags.txt"
 	clangdAdapterName                = "clangd"
 	clangdSymbolTreeProfileID        = "std"
-	clangdSymbolTreeBehaviorVersion  = "clangd-symbol-tree-v1"
+	clangdSymbolTreeBehaviorVersion  = "clangd-symbol-tree-v2"
 	clangdCacheDirPermissions        = 0o750
 	clangdManagedFilePermissions     = 0o600
 )

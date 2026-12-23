@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 
+	"go.lsp.dev/protocol"
+
 	"github.com/n-r-w/asteria/internal/domain"
 )
 
@@ -53,6 +55,20 @@ func (s *Service) FindReferencingSymbols(
 	}
 
 	return s.std.FindReferencingSymbols(ctx, request)
+}
+
+// isMarkdownHeadingSymbol excludes Marksman inline #tag leaves so only Markdown headings enter the symbol tree.
+func isMarkdownHeadingSymbol(symbol *protocol.DocumentSymbol) bool {
+	if symbol == nil {
+		return false
+	}
+	if len(symbol.Children) > 0 {
+		return true
+	}
+
+	// Marksman gives every heading a section span ending past its starting line, whereas inline #tags span only
+	// their single-line token with identical Range and SelectionRange.
+	return symbol.Range.End.Line > symbol.Range.Start.Line || symbol.Range != symbol.SelectionRange
 }
 
 // shouldIgnoreDir excludes dependency documentation from workspace traversal.

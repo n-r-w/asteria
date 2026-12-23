@@ -68,6 +68,8 @@ func New(config cfgadapters.GoplsConfig, sessionIdleTimeout time.Duration) (*Ser
 		OpenFileForDocumentSymbol:    false,
 		OpenFileForReferenceWorkflow: false,
 		BuildNamePath:                buildNamePath,
+		KeepDocumentSymbol:           nil,
+		ExpandSingleRootOverview:     false,
 		IgnoreDir:                    shouldIgnoreDir,
 		SymbolTreeCache:              nil,
 		BuildSymbolTreeCacheMetadata: nil,

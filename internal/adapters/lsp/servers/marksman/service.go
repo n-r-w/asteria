@@ -59,6 +59,8 @@ func New(sessionIdleTimeout time.Duration) (*Service, error) {
 		OpenFileForDocumentSymbol:    true,
 		OpenFileForReferenceWorkflow: true,
 		BuildNamePath:                nil,
+		KeepDocumentSymbol:           isMarkdownHeadingSymbol,
+		ExpandSingleRootOverview:     true,
 		IgnoreDir:                    shouldIgnoreDir,
 		SymbolTreeCache:              nil,
 		BuildSymbolTreeCacheMetadata: nil,
