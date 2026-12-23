@@ -79,6 +79,8 @@ func New(config *Config) (*Service, error) {
 		OpenFileForDocumentSymbol:    config.OpenFileForDocumentSymbol,
 		OpenFileForReferenceWorkflow: config.OpenFileForReferenceWorkflow,
 		BuildNamePath:                config.BuildNamePath,
+		KeepDocumentSymbol:           config.KeepDocumentSymbol,
+		ExpandSingleRootOverview:     config.ExpandSingleRootOverview,
 		IgnoreDir:                    config.IgnoreDir,
 		SymbolTreeCache:              config.SymbolTreeCache,
 		BuildSymbolTreeCacheMetadata: config.BuildSymbolTreeCacheMetadata,
@@ -104,7 +106,10 @@ func (s *Service) GetSymbolsOverview(
 		return domain.GetSymbolsOverviewResult{}, err
 	}
 
-	return nodeTreeToOverview(request.Depth, symbolTree)
+	return nodeTreeToOverview(
+		overviewDepth(request.Depth, symbolTree, s.config.ExpandSingleRootOverview),
+		symbolTree,
+	)
 }
 
 // FindSymbol resolves normalized name-path queries by walking standard-LSP symbol trees.
@@ -411,7 +416,12 @@ func (s *Service) loadSymbolTree(
 		return "", nil, err
 	}
 
-	symbolTree, err := mapRawSymbolsToTree(cleanRelativePath, rawSymbols, s.config.BuildNamePath)
+	symbolTree, err := mapRawSymbolsToTree(
+		cleanRelativePath,
+		rawSymbols,
+		s.config.BuildNamePath,
+		s.config.KeepDocumentSymbol,
+	)
 	if err != nil {
 		return "", nil, err
 	}

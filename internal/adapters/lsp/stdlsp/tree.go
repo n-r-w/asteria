@@ -3,6 +3,7 @@ package stdlsp
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -29,7 +30,7 @@ func mapRawSymbolsToOverview(
 	rawSymbols []json.RawMessage,
 	buildNamePath NamePathBuilder,
 ) (domain.GetSymbolsOverviewResult, error) {
-	nodes, err := mapRawSymbolsToTree(relativePath, rawSymbols, buildNamePath)
+	nodes, err := mapRawSymbolsToTree(relativePath, rawSymbols, buildNamePath, nil)
 	if err != nil {
 		return domain.GetSymbolsOverviewResult{}, err
 	}
@@ -60,6 +61,7 @@ func mapRawSymbolsToTree(
 	relativePath string,
 	rawSymbols []json.RawMessage,
 	buildNamePath NamePathBuilder,
+	keepDocumentSymbol DocumentSymbolFilterFunc,
 ) ([]*node, error) {
 	builder := normalizeNamePathBuilder(buildNamePath)
 	result := make([]*node, 0, len(rawSymbols))
@@ -69,9 +71,14 @@ func mapRawSymbolsToTree(
 			return nil, err
 		}
 
-		result = append(result, decodedSymbol.treeNode(relativePath, builder))
+		treeNode := decodedSymbol.treeNode(relativePath, builder, keepDocumentSymbol)
+		if treeNode == nil {
+			continue
+		}
+
+		result = append(result, treeNode)
 	}
-	rebuildDuplicateNamePaths(result, "")
+	rebuildDuplicateNamePaths(result)
 
 	return result, nil
 }
@@ -107,12 +114,25 @@ func decodeRawSymbol(rawSymbol json.RawMessage) (decodedRawSymbol, error) {
 }
 
 // treeNode converts one decoded raw symbol into the normalized tree node shape.
-func (s decodedRawSymbol) treeNode(relativePath string, buildNamePath NamePathBuilder) *node {
+func (s decodedRawSymbol) treeNode(
+	relativePath string,
+	buildNamePath NamePathBuilder,
+	keepDocumentSymbol DocumentSymbolFilterFunc,
+) *node {
 	if s.symbolInformation != nil {
 		return symbolInformationNode(relativePath, s.symbolInformation, buildNamePath)
 	}
 
-	return documentSymbolNode(relativePath, "", s.documentSymbol, buildNamePath)
+	return documentSymbolNode(relativePath, "", s.documentSymbol, buildNamePath, keepDocumentSymbol)
+}
+
+// overviewDepth shifts the requested depth by one when an adapter wraps a file under one root container symbol.
+func overviewDepth(depth int, symbolTree []*node, expandSingleRoot bool) int {
+	if expandSingleRoot && len(symbolTree) == 1 && len(symbolTree[0].Children) > 0 && depth < math.MaxInt {
+		return depth + 1
+	}
+
+	return depth
 }
 
 // appendNodeOverview flattens one normalized tree into overview rows while preserving the requested descendant depth.
@@ -160,10 +180,13 @@ func findUniqueNode(nodes []*node, namePath string) (*node, error) {
 		return candidates[0], nil
 	}
 
-	trimmedNamePath := strings.TrimPrefix(strings.TrimSpace(namePath), "/")
+	rawNamePath := strings.TrimSpace(namePath)
+	anchoredNamePath := strings.TrimPrefix(rawNamePath, "/")
 	exactMatches := make([]*node, 0, len(candidates))
 	for _, candidate := range candidates {
-		if candidate.NamePath == trimmedNamePath {
+		// Accept either the exact unstripped path (for literal leading-slash symbols such as "/api")
+		// or the anchored path without its leading "/"; if both match distinct symbols, report ambiguity.
+		if candidate.NamePath == rawNamePath || candidate.NamePath == anchoredNamePath {
 			exactMatches = append(exactMatches, candidate)
 		}
 	}
@@ -247,61 +270,115 @@ func comparePositions(left, right protocol.Position) int {
 	return 0
 }
 
-// rebuildDuplicateNamePaths rewrites sibling paths so duplicate names become uniquely addressable in exported results.
-func rebuildDuplicateNamePaths(nodes []*node, parentPath string) {
+// rebuildDuplicateNamePaths ensures every node in one file-local tree has a unique NamePath.
+// Sibling duplicates are resolved top-down first so disambiguated parents update descendant prefixes before
+// child comparisons; a file-wide pass then disambiguates cross-level collisions caused by embedded slashes.
+func rebuildDuplicateNamePaths(roots []*node) {
+	disambiguated := make(map[*node]struct{})
+	rewriteDuplicateSiblingPaths(roots, disambiguated)
+	rewriteCrossLevelDuplicatePaths(roots, disambiguated)
+}
+
+// rewriteDuplicateSiblingPaths disambiguates colliding sibling paths in place and propagates updated prefixes
+// to descendants before recursing into children.
+func rewriteDuplicateSiblingPaths(nodes []*node, disambiguated map[*node]struct{}) {
 	if len(nodes) == 0 {
 		return
 	}
 
-	baseNames := make(map[*node]string, len(nodes))
-	groupedByFullPath := make(map[string][]*node, len(nodes))
-	for _, node := range nodes {
-		baseName := namePathLeaf(node.NamePath)
-		currentParentPath := parentPath
-		if currentParentPath == "" {
-			currentParentPath = namePathParent(node.NamePath)
-		}
-
-		baseNames[node] = baseName
-		groupKey := JoinNamePath(currentParentPath, baseName)
-		groupedByFullPath[groupKey] = append(groupedByFullPath[groupKey], node)
+	groupedByPath := make(map[string][]*node, len(nodes))
+	for _, treeNode := range nodes {
+		groupedByPath[treeNode.NamePath] = append(groupedByPath[treeNode.NamePath], treeNode)
 	}
 
-	for _, node := range nodes {
-		baseName := baseNames[node]
-		currentParentPath := parentPath
-		if currentParentPath == "" {
-			currentParentPath = namePathParent(node.NamePath)
+	for _, treeNode := range nodes {
+		if len(groupedByPath[treeNode.NamePath]) > 1 {
+			disambiguateNodePath(treeNode, disambiguated)
 		}
 
-		groupKey := JoinNamePath(currentParentPath, baseName)
-		pathComponent := baseName
-		if len(groupedByFullPath[groupKey]) > 1 {
-			pathComponent = disambiguatedNamePathComponent(baseName, node.SelectionRange.Start)
-		}
-		node.NamePath = JoinNamePath(currentParentPath, pathComponent)
-		rebuildDuplicateNamePaths(node.Children, node.NamePath)
+		rewriteDuplicateSiblingPaths(treeNode.Children, disambiguated)
 	}
 }
 
-// namePathParent returns the path prefix before the final slash-delimited symbol component.
-func namePathParent(namePath string) string {
-	separatorIndex := strings.LastIndex(namePath, "/")
-	if separatorIndex <= 0 {
-		return ""
+// rewriteCrossLevelDuplicatePaths resolves remaining collisions across different depths in breadth-first order
+// so shallower ancestors receive suffixes and propagate them to descendants before deeper collisions are checked.
+func rewriteCrossLevelDuplicatePaths(roots []*node, disambiguated map[*node]struct{}) {
+	for {
+		ordered := flattenNodesBFS(roots)
+		if !disambiguateFirstCrossLevelCollision(ordered, disambiguated) {
+			return
+		}
 	}
-
-	return namePath[:separatorIndex]
 }
 
-// namePathLeaf returns the final slash-delimited symbol component without changing duplicate suffixes.
-func namePathLeaf(namePath string) string {
-	separatorIndex := strings.LastIndex(namePath, "/")
-	if separatorIndex < 0 || separatorIndex >= len(namePath)-1 {
-		return namePath
+// disambiguateFirstCrossLevelCollision rewrites the shallowest cross-level duplicate group that still has at
+// least one undisambiguated node, ensuring termination even on degenerate identical-position LSP payloads.
+func disambiguateFirstCrossLevelCollision(ordered []*node, disambiguated map[*node]struct{}) bool {
+	groupedByPath := make(map[string][]*node, len(ordered))
+	for _, treeNode := range ordered {
+		groupedByPath[treeNode.NamePath] = append(groupedByPath[treeNode.NamePath], treeNode)
 	}
 
-	return namePath[separatorIndex+1:]
+	for _, treeNode := range ordered {
+		group := groupedByPath[treeNode.NamePath]
+		if len(group) <= 1 {
+			continue
+		}
+
+		changed := false
+		for _, collidingNode := range group {
+			if disambiguateNodePath(collidingNode, disambiguated) {
+				changed = true
+			}
+		}
+		if changed {
+			return true
+		}
+	}
+
+	return false
+}
+
+// disambiguateNodePath appends one positional suffix to treeNode at most once and rewrites descendant prefixes.
+func disambiguateNodePath(treeNode *node, disambiguated map[*node]struct{}) bool {
+	if _, alreadyDisambiguated := disambiguated[treeNode]; alreadyDisambiguated {
+		return false
+	}
+
+	oldPath := treeNode.NamePath
+	newPath := disambiguatedNamePathComponent(oldPath, treeNode.SelectionRange.Start)
+	treeNode.NamePath = newPath
+	disambiguated[treeNode] = struct{}{}
+	replaceDescendantPrefix(treeNode.Children, oldPath, newPath)
+
+	return true
+}
+
+// replaceDescendantPrefix rewrites every descendant NamePath built under oldPrefix to use newPrefix.
+func replaceDescendantPrefix(nodes []*node, oldPrefix, newPrefix string) {
+	if oldPrefix == "" {
+		return
+	}
+
+	prefix := oldPrefix + "/"
+	replacement := newPrefix + "/"
+	for _, treeNode := range nodes {
+		if strings.HasPrefix(treeNode.NamePath, prefix) {
+			treeNode.NamePath = replacement + treeNode.NamePath[len(prefix):]
+		}
+		replaceDescendantPrefix(treeNode.Children, oldPrefix, newPrefix)
+	}
+}
+
+// flattenNodesBFS returns all nodes in breadth-first order so shallower levels precede deeper descendants.
+func flattenNodesBFS(roots []*node) []*node {
+	ordered := make([]*node, 0, len(roots))
+	ordered = append(ordered, roots...)
+	for index := 0; index < len(ordered); index++ {
+		ordered = append(ordered, ordered[index].Children...)
+	}
+
+	return ordered
 }
 
 // disambiguatedNamePathComponent appends one stable 1-based line:character suffix to duplicate sibling names.
@@ -323,9 +400,14 @@ func documentSymbolNode(
 	parentPath string,
 	symbol *protocol.DocumentSymbol,
 	buildNamePath NamePathBuilder,
+	keepDocumentSymbol DocumentSymbolFilterFunc,
 ) *node {
+	if symbol == nil || (keepDocumentSymbol != nil && !keepDocumentSymbol(symbol)) {
+		return nil
+	}
+
 	namePath := buildNamePath(parentPath, symbol.Name)
-	node := &node{
+	treeNode := &node{
 		Kind:           int(symbol.Kind),
 		NamePath:       namePath,
 		RelativePath:   relativePath,
@@ -334,13 +416,21 @@ func documentSymbolNode(
 		Children:       make([]*node, 0, len(symbol.Children)),
 	}
 	for childIndex := range symbol.Children {
-		node.Children = append(
-			node.Children,
-			documentSymbolNode(relativePath, namePath, &symbol.Children[childIndex], buildNamePath),
+		childNode := documentSymbolNode(
+			relativePath,
+			namePath,
+			&symbol.Children[childIndex],
+			buildNamePath,
+			keepDocumentSymbol,
 		)
+		if childNode == nil {
+			continue
+		}
+
+		treeNode.Children = append(treeNode.Children, childNode)
 	}
 
-	return node
+	return treeNode
 }
 
 // symbolInformationNode converts flat symbol information into the normalized search tree shape.

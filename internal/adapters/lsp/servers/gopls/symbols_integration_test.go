@@ -179,6 +179,8 @@ func newIntegrationStdService(
 		OpenFileForDocumentSymbol:    false,
 		OpenFileForReferenceWorkflow: false,
 		BuildNamePath:                namePathBuilder,
+		KeepDocumentSymbol:           nil,
+		ExpandSingleRootOverview:     false,
 		IgnoreDir:                    shouldIgnoreDir,
 		SymbolTreeCache:              nil,
 		BuildSymbolTreeCacheMetadata: nil,

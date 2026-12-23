@@ -41,6 +41,164 @@ func TestIntegrationServiceGetSymbolsOverviewReturnsHeadingTree(t *testing.T) {
 	assertOverviewContainsPath(t, result.Symbols, "README.md", "Project Overview/Links")
 }
 
+// TestIntegrationServiceGetSymbolsOverviewExpandsSingleRootHeadingAndFiltersTags proves that a single-root
+// Markdown document expands one level at depth 0, preserves slashes in headings, and excludes inline #tags.
+func TestIntegrationServiceGetSymbolsOverviewExpandsSingleRootHeadingAndFiltersTags(t *testing.T) {
+	// Arrange
+	workspaceRoot := prepareMarksmanWorkspace(t)
+	writeMarksmanWorkspaceFile(t, workspaceRoot, "doc.md", ""+
+		"# Title with #in-title-tag\n\n"+
+		"Intro text mentioning #intro-tag.\n\n"+
+		"## Trade-off/technical debt\n\n"+
+		"Body text (`EXCLUSIONS` #2).\n\n"+
+		"### Deep/Sub\n\n"+
+		"Nested body with #nested-tag.\n\n"+
+		"## Refactor `internal/usecase/session` by role\n\n"+
+		"See [Trade-off](#trade-offtechnical-debt).\n\n"+
+		"## Single Line EOF")
+	service := newIntegrationService(t)
+
+	// Act
+	depthZero, err := service.GetSymbolsOverview(t.Context(), &domain.GetSymbolsOverviewRequest{
+		GetSymbolsOverviewFilter: domain.GetSymbolsOverviewFilter{Depth: 0},
+		WorkspaceRoot:            workspaceRoot,
+		File:                     "doc.md",
+	})
+	require.NoError(t, err)
+	depthOne, err := service.GetSymbolsOverview(t.Context(), &domain.GetSymbolsOverviewRequest{
+		GetSymbolsOverviewFilter: domain.GetSymbolsOverviewFilter{Depth: 1},
+		WorkspaceRoot:            workspaceRoot,
+		File:                     "doc.md",
+	})
+	require.NoError(t, err)
+	foundSlashed, err := service.FindSymbol(t.Context(), &domain.FindSymbolRequest{
+		FindSymbolFilter: domain.FindSymbolFilter{
+			Path:              "/Title with #in-title-tag/Trade-off/technical debt",
+			IncludeKinds:      nil,
+			ExcludeKinds:      nil,
+			Depth:             0,
+			IncludeBody:       false,
+			IncludeInfo:       false,
+			SubstringMatching: false,
+		},
+		WorkspaceRoot: workspaceRoot,
+		Scope:         "doc.md",
+	})
+	require.NoError(t, err)
+	foundTag, err := service.FindSymbol(t.Context(), &domain.FindSymbolRequest{
+		FindSymbolFilter: domain.FindSymbolFilter{
+			Path:              "intro-tag",
+			IncludeKinds:      nil,
+			ExcludeKinds:      nil,
+			Depth:             0,
+			IncludeBody:       false,
+			IncludeInfo:       false,
+			SubstringMatching: false,
+		},
+		WorkspaceRoot: workspaceRoot,
+		Scope:         "doc.md",
+	})
+	require.NoError(t, err)
+	refsSlashed, err := service.FindReferencingSymbols(t.Context(), &domain.FindReferencingSymbolsRequest{
+		FindReferencingSymbolsFilter: domain.FindReferencingSymbolsFilter{
+			Path:         "Title with #in-title-tag/Trade-off/technical debt",
+			IncludeKinds: nil,
+			ExcludeKinds: nil,
+		},
+		WorkspaceRoot: workspaceRoot,
+		File:          "doc.md",
+	})
+	require.NoError(t, err)
+
+	// Assert
+	expectedDepthZero := []string{
+		"Title with #in-title-tag",
+		"Title with #in-title-tag/Trade-off/technical debt",
+		"Title with #in-title-tag/Refactor `internal/usecase/session` by role",
+		"Title with #in-title-tag/Single Line EOF",
+	}
+	assert.Equal(t, expectedDepthZero, overviewSymbolPaths(depthZero.Symbols))
+
+	expectedDepthOne := []string{
+		"Title with #in-title-tag",
+		"Title with #in-title-tag/Trade-off/technical debt",
+		"Title with #in-title-tag/Trade-off/technical debt/Deep/Sub",
+		"Title with #in-title-tag/Refactor `internal/usecase/session` by role",
+		"Title with #in-title-tag/Single Line EOF",
+	}
+	assert.Equal(t, expectedDepthOne, overviewSymbolPaths(depthOne.Symbols))
+
+	require.Len(t, foundSlashed.Symbols, 1)
+	assert.Equal(t, "Title with #in-title-tag/Trade-off/technical debt", foundSlashed.Symbols[0].Path)
+	assert.Empty(t, foundTag.Symbols)
+	require.Len(t, refsSlashed.Symbols, 1)
+	assert.Equal(
+		t,
+		"Title with #in-title-tag/Refactor `internal/usecase/session` by role",
+		refsSlashed.Symbols[0].Path,
+	)
+}
+
+// TestIntegrationServiceGetSymbolsOverviewFallsBackToSingleRootWithoutChildHeadings proves that a file with only
+// a top-level heading and inline #tags returns that root heading without leaking tags.
+func TestIntegrationServiceGetSymbolsOverviewFallsBackToSingleRootWithoutChildHeadings(t *testing.T) {
+	// Arrange
+	workspaceRoot := prepareMarksmanWorkspace(t)
+	writeMarksmanWorkspaceFile(t, workspaceRoot, "solo.md", "# Solo Heading\n\nNotes with #solo-tag and #2.\n")
+	service := newIntegrationService(t)
+
+	// Act
+	depthZero, err := service.GetSymbolsOverview(t.Context(), &domain.GetSymbolsOverviewRequest{
+		GetSymbolsOverviewFilter: domain.GetSymbolsOverviewFilter{Depth: 0},
+		WorkspaceRoot:            workspaceRoot,
+		File:                     "solo.md",
+	})
+	require.NoError(t, err)
+	depthOne, err := service.GetSymbolsOverview(t.Context(), &domain.GetSymbolsOverviewRequest{
+		GetSymbolsOverviewFilter: domain.GetSymbolsOverviewFilter{Depth: 1},
+		WorkspaceRoot:            workspaceRoot,
+		File:                     "solo.md",
+	})
+	require.NoError(t, err)
+
+	// Assert
+	assert.Equal(t, []string{"Solo Heading"}, overviewSymbolPaths(depthZero.Symbols))
+	assert.Equal(t, []string{"Solo Heading"}, overviewSymbolPaths(depthOne.Symbols))
+}
+
+// TestIntegrationServiceGetSymbolsOverviewDoesNotExpandMultipleRootHeadings proves that files with multiple
+// top-level headings stay at root depth when depth is 0 and expand children only when depth is 1.
+func TestIntegrationServiceGetSymbolsOverviewDoesNotExpandMultipleRootHeadings(t *testing.T) {
+	// Arrange
+	workspaceRoot := prepareMarksmanWorkspace(t)
+	writeMarksmanWorkspaceFile(t, workspaceRoot, "multi.md", ""+
+		"## Alpha\n\n### Alpha Child\n\n"+
+		"## Beta\n\n### Beta Child\n")
+	service := newIntegrationService(t)
+
+	// Act
+	depthZero, err := service.GetSymbolsOverview(t.Context(), &domain.GetSymbolsOverviewRequest{
+		GetSymbolsOverviewFilter: domain.GetSymbolsOverviewFilter{Depth: 0},
+		WorkspaceRoot:            workspaceRoot,
+		File:                     "multi.md",
+	})
+	require.NoError(t, err)
+	depthOne, err := service.GetSymbolsOverview(t.Context(), &domain.GetSymbolsOverviewRequest{
+		GetSymbolsOverviewFilter: domain.GetSymbolsOverviewFilter{Depth: 1},
+		WorkspaceRoot:            workspaceRoot,
+		File:                     "multi.md",
+	})
+	require.NoError(t, err)
+
+	// Assert
+	assert.Equal(t, []string{"Alpha", "Beta"}, overviewSymbolPaths(depthZero.Symbols))
+	assert.Equal(
+		t,
+		[]string{"Alpha", "Alpha/Alpha Child", "Beta", "Beta/Beta Child"},
+		overviewSymbolPaths(depthOne.Symbols),
+	)
+}
+
 // TestIntegrationServiceFindSymbolResolvesNestedHeading proves that a nested Markdown heading is searchable
 // through the canonical path built from heading hierarchy.
 func TestIntegrationServiceFindSymbolResolvesNestedHeading(t *testing.T) {
@@ -398,6 +556,16 @@ func assertOverviewContainsPath(t *testing.T, symbols []domain.SymbolLocation, f
 	}
 
 	t.Fatalf("expected symbol %q in %q, got %#v", namePath, filePath, symbols)
+}
+
+// overviewSymbolPaths extracts ordered symbol paths from overview results for exact-list assertions.
+func overviewSymbolPaths(symbols []domain.SymbolLocation) []string {
+	paths := make([]string, 0, len(symbols))
+	for _, symbol := range symbols {
+		paths = append(paths, symbol.Path)
+	}
+
+	return paths
 }
 
 // findFoundSymbol keeps integration assertions readable when find_symbol returns a flat slice of matches.

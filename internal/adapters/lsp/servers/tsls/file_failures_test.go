@@ -832,6 +832,8 @@ func (s *fileFailureSuite) newSharedService(
 		OpenFileForDocumentSymbol:    true,
 		OpenFileForReferenceWorkflow: false,
 		BuildNamePath:                nil,
+		KeepDocumentSymbol:           nil,
+		ExpandSingleRootOverview:     false,
 		IgnoreDir:                    shouldIgnoreDir,
 		SymbolTreeCache:              nil,
 		BuildSymbolTreeCacheMetadata: nil,

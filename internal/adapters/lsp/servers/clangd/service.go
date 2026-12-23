@@ -79,6 +79,8 @@ func New(cacheRoot string, sessionIdleTimeout time.Duration) (*Service, error) {
 		OpenFileForDocumentSymbol:    true,
 		OpenFileForReferenceWorkflow: false,
 		BuildNamePath:                nil,
+		KeepDocumentSymbol:           nil,
+		ExpandSingleRootOverview:     false,
 		IgnoreDir:                    shouldIgnoreDir,
 		SymbolTreeCache:              symbolTreeCache,
 		BuildSymbolTreeCacheMetadata: service.buildSymbolTreeCacheMetadata,

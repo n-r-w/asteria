@@ -12,6 +12,9 @@ import (
 // NamePathBuilder constructs the normalized name path used across shared search helpers.
 type NamePathBuilder func(parentPath, symbolName string) string
 
+// DocumentSymbolFilterFunc decides whether one decoded hierarchical document symbol enters the normalized tree.
+type DocumentSymbolFilterFunc func(symbol *protocol.DocumentSymbol) bool
+
 // node keeps one normalized symbol tree node ready for matching and reference resolution.
 type node struct {
 	// Kind is the stable LSP symbol kind.
@@ -142,6 +145,10 @@ type Config struct {
 	OpenFileForReferenceWorkflow bool
 	// BuildNamePath optionally normalizes adapter-specific symbol naming into the shared name-path format.
 	BuildNamePath NamePathBuilder
+	// KeepDocumentSymbol optionally filters raw hierarchical document symbols before building the normalized tree.
+	KeepDocumentSymbol DocumentSymbolFilterFunc
+	// ExpandSingleRootOverview shifts overview depth by one when a file has one root symbol with children.
+	ExpandSingleRootOverview bool
 	// IgnoreDir optionally skips workspace-relative directories during directory traversal.
 	IgnoreDir IgnoreDirFunc
 	// SymbolTreeCache optionally stores serialized per-file symbol trees across requests.

@@ -66,6 +66,8 @@ func New(config cfgadapters.TSLSConfig, sessionIdleTimeout time.Duration) (*Serv
 		OpenFileForDocumentSymbol:    true,
 		OpenFileForReferenceWorkflow: false,
 		BuildNamePath:                nil,
+		KeepDocumentSymbol:           nil,
+		ExpandSingleRootOverview:     false,
 		IgnoreDir:                    shouldIgnoreDir,
 		SymbolTreeCache:              nil,
 		BuildSymbolTreeCacheMetadata: nil,
